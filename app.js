@@ -205,6 +205,29 @@
   // =====================================================================================
   let watch = null, wake = null, lastFix = null, lastCalc = 0, lastPan = 0, lastFixT = 0, lastSauve = 0, resteM = 0;
   const annonces = new Set(), enreg = { on: false, pts: [], part: null };
+  let lastSpeed = 0, affiche = null, lisseur = null;
+  // Filtre de Kalman : lisse la position en pondérant chaque fix par sa précision (réduit le « tremblement » du GPS)
+  const KF = { lat: 0, lon: 0, v: -1, t: 0 };
+  function filtrer(c, now) {
+    const acc = Math.max(c.accuracy || 50, 3);
+    if (KF.v < 0) { KF.lat = c.latitude; KF.lon = c.longitude; KF.v = acc * acc; KF.t = now; return [KF.lat, KF.lon]; }
+    const dt = Math.max((now - KF.t) / 1000, 0.05), q = (c.speed || 0) + 2; KF.t = now;
+    KF.v += dt * q * q;
+    const k = KF.v / (KF.v + acc * acc);
+    KF.lat += k * (c.latitude - KF.lat); KF.lon += k * (c.longitude - KF.lon); KF.v *= 1 - k;
+    return [KF.lat, KF.lon];
+  }
+  // Entre deux fixes (≈1 s), le marqueur avance à la vitesse et au cap mesurés : déplacement fluide
+  function lisser() {
+    if (!posMarker || !position) return;
+    const dt = Math.min((Date.now() - lastFixT) / 1000, 2.5);
+    let cible = position;
+    if (lastSpeed > 1.5 && dt > 0) { const m = lastSpeed * dt, r = orientation * Math.PI / 180;
+      cible = [position[0] + m * Math.cos(r) / 111320, position[1] + m * Math.sin(r) / (111320 * Math.cos(position[0] * Math.PI / 180))]; }
+    affiche = affiche && G.haversine(affiche, cible) < 80 ? [affiche[0] + (cible[0] - affiche[0]) * 0.35, affiche[1] + (cible[1] - affiche[1]) * 0.35] : cible;
+    posMarker.setLatLng(affiche);
+    const f = posMarker.getElement() && posMarker.getElement().firstChild; if (f) f.style.transform = `rotate(${Math.round(orientation)}deg)`;
+  }
   async function verrouEcran() { try { wake = await navigator.wakeLock?.request("screen"); } catch (e) { /* non supporté */ } }
 
   function demarrerGps() {
@@ -213,25 +236,30 @@
     watch = navigator.geolocation.watchPosition(onFix, (err) => {
       txt($("sEtat"), err.code === 1 ? "Localisation refusée" : "GPS indisponible");
       toast(err.code === 1 ? "Autorise la localisation pour ce site dans les réglages du navigateur." : "Signal GPS perdu, nouvelle tentative…");
-    }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
     txt($("sEtat"), "recherche du GPS…"); majBoutons();
+    KF.v = -1; affiche = null; if (!lisseur) lisseur = setInterval(lisser, 100);
   }
   function arreterGps() {
     if (watch !== null) navigator.geolocation.clearWatch(watch);
-    watch = null; lastFix = null; if (wake) { wake.release().catch(() => {}); wake = null; }
+    watch = null; lastFix = null; lastSpeed = 0; KF.v = -1; if (lisseur) { clearInterval(lisseur); lisseur = null; } if (wake) { wake.release().catch(() => {}); wake = null; }
     if (enreg.on) { enreg.on = false; terminerEnreg(); }
     txt($("sEtat"), "GPS arrêté"); banniere(null); majBoutons();
   }
 
   function onFix(g) {
-    const c = g.coords, now = Date.now();
-    position = [c.latitude, c.longitude];
+    const c = g.coords, now = Date.now(), acc = Math.round(c.accuracy);
+    const qual = acc <= 15 ? "🟢" : acc <= 40 ? "🟠" : "🔴", kmh = c.speed != null && c.speed >= 0 ? Math.round(c.speed * 3.6) : null;
+    txt($("sEtat"), `${qual} GPS ±${acc} m${kmh !== null ? " · " + kmh + " km/h" : ""}`);
+    // fix trop imprécis (tunnel, immeubles) : on le met de côté, sauf si on est sans signal correct depuis plus de 10 s
+    if (c.accuracy > 60 && position && now - lastFixT < 10000) return;
+    position = filtrer(c, now);
+    lastSpeed = c.speed != null && c.speed >= 0 ? c.speed : 0;
     if (c.heading != null && !isNaN(c.heading) && (c.speed || 0) > 1) orientation = c.heading;
-    txt($("sEtat"), `GPS ±${Math.round(c.accuracy)} m`);
     lastFixT = now;
     if (c.accuracy < 40) {
       if (lastFix) { const d = G.haversine(lastFix, position);
-        if (d > 3 && d < 500) { const s = sessionCourante(false);
+        if (d > Math.max(3, c.accuracy * 0.4) && d < 500) { const s = sessionCourante(false);
           if (s) { s.km += d / 1000;
             if (etat.sel.saleuse) s.selAuto = (s.selAuto || 0) + (d / 1000) * etat.sel.largeur * etat.sel.dose;
             const lt = s.pts[s.pts.length - 1];
@@ -243,9 +271,9 @@
     if (enreg.on && c.accuracy < 35) { const l = enreg.pts[enreg.pts.length - 1];
       if (!l || G.haversine(l, position) >= 5) { enreg.pts.push(position); if (enreg.pts.length % 10 === 0) majBoutons(); } }
     if (!posMarker) {
-      posMarker = L.circleMarker(position, { radius: 9, color: "#fff", weight: 3, fillColor: "#2a7bff", fillOpacity: 1, interactive: false }).addTo(map);
+      posMarker = L.marker(position, { interactive: false, keyboard: false, zIndexOffset: 1000, icon: L.divIcon({ className: "pos-gps", html: "<i></i>", iconSize: [34, 34], iconAnchor: [17, 17] }) }).addTo(map);
       precCercle = L.circle(position, { radius: c.accuracy, weight: 1, color: "#2a7bff", fillOpacity: 0.1, interactive: false }).addTo(map);
-    } else { posMarker.setLatLng(position); precCercle.setLatLng(position).setRadius(c.accuracy); }
+    } else { precCercle.setLatLng(position).setRadius(c.accuracy); }
     if (now - lastCalc < 400) return; // la logique lourde tourne au plus ~2 fois par seconde
     lastCalc = now; traiter(now);
   }

@@ -149,3 +149,8 @@ button.danger { width: 100%; color: var(--danger); margin-top: 1rem; }
   #impression table { width: 100%; border-collapse: collapse; margin-top: 10pt; }
   #impression th, #impression td { border: 1px solid #888; padding: 3pt 6pt; text-align: left; }
 }
+
+/* Position GPS : pastille bleue + flèche de cap */
+.pos-gps i { display: block; width: 34px; height: 34px; transition: transform .25s linear; }
+.pos-gps i::before { content: ""; position: absolute; left: 50%; top: 2px; width: 0; height: 0; margin-left: -8px; border: 8px solid transparent; border-bottom: 14px solid #2a7bff; border-top: 0; filter: drop-shadow(0 0 2px #fff); }
+.pos-gps i::after { content: ""; position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: #2a7bff; border: 3px solid #fff; box-shadow: 0 0 6px rgba(0,0,0,.45); }
