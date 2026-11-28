@@ -188,7 +188,7 @@
     if (i >= pts[id].length) {
       if (etat.part < t.parts.length - 1) { etat.part++; id = partId(); i = 0;
         const m = `${infoPart(t.parts[etat.part - 1]).titre} terminées. Place à : ${infoPart(id).titre}.`; toast(m); parler(m); }
-      else { i = pts[id].length - 1; ok = false; termine = true; toast("Circuit terminé."); parler("Circuit terminé."); terminerSession(); }
+      else { i = pts[id].length - 1; ok = false; termine = true; toast(etat.sel.saleuse ? "Circuit terminé. Pense à couper la saleuse." : "Circuit terminé."); parler("Circuit terminé." + (etat.sel.saleuse ? " Pense à couper la saleuse." : "")); terminerSession(); }
     } else if (i < 0) {
       if (etat.part > 0) { etat.part--; id = partId(); i = pts[id].length - 1; } else i = 0;
     }
@@ -205,7 +205,7 @@
   // =====================================================================================
   let watch = null, wake = null, lastFix = null, lastCalc = 0, lastPan = 0, lastFixT = 0, lastSauve = 0, resteM = 0;
   const annonces = new Set(), enreg = { on: false, pts: [], part: null };
-  let lastSpeed = 0, affiche = null, lisseur = null, veille = null, lastAcc = 30, relance = 0, simu = null, alerteV = 0;
+  let lastSpeed = 0, affiche = null, lisseur = null, veille = null, lastAcc = 30, relance = 0, simu = null, alerteV = 0, horsDepuis = 0, alerteH = 0, selAlerte = false, lastMetric = 0, arretDepuis = 0, alerteA = 0, prevPos = null, prevT = 0;
   // Filtre de Kalman : lisse la position en pondérant chaque fix par sa précision (réduit le « tremblement » du GPS)
   const KF = { lat: 0, lon: 0, v: -1, t: 0 };
   function filtrer(c, now) {
@@ -273,7 +273,7 @@
     termine = false; verrouEcran(); sessionCourante(true);
     lancerWatch(); lastFixT = Date.now(); surveillerGps();
     txt($("sEtat"), "recherche du GPS…"); majBoutons();
-    KF.v = -1; affiche = null; if (!lisseur) lisseur = setInterval(lisser, 100);
+    KF.v = -1; affiche = null; selAlerte = false; horsDepuis = 0; if (!lisseur) lisseur = setInterval(lisser, 100);
   }
   function arreterGps() {
     if (watch !== null) navigator.geolocation.clearWatch(watch);
@@ -290,11 +290,22 @@
     // fix trop imprécis (tunnel, immeubles) : on le met de côté, sauf si on est sans signal correct depuis plus de 10 s
     if (c.accuracy > 60 && position && now - lastFixT < 10000) return;
     position = filtrer(c, now); lastAcc = c.accuracy;
-    lastSpeed = c.speed != null && c.speed >= 0 ? c.speed : 0;
+    const prev = prevPos, dtp = (now - prevT) / 1000;
+    lastSpeed = c.speed != null && c.speed >= 0 ? c.speed : prev && dtp > 0.3 && dtp < 5 ? G.haversine(prev, position) / dtp : 0;
+    prevPos = position; prevT = now;
     if (etat.sel.saleuse && lastSpeed * 3.6 > etat.reg.vmax && now - alerteV > 20000) { // la dose au m² dépend de la vitesse
       alerteV = now; banniere(`Trop vite : ${Math.round(lastSpeed * 3.6)} km/h, saleuse en marche`, false, 5000); parler("Ralentis"); if (navigator.vibrate) navigator.vibrate([300, 100, 300]); }
-    if (c.heading != null && !isNaN(c.heading) && (c.speed || 0) > 1) orientation = c.heading;
+    if (c.heading != null && !isNaN(c.heading) && lastSpeed > 1) orientation = c.heading;
+    else if (prev && lastSpeed > 2 && G.haversine(prev, position) > 4) orientation = G.bearing(prev, position);
     lastFixT = now;
+    const sm = sessionCourante(false);
+    if (sm) { const dtm = Math.min((now - (lastMetric || now)) / 1000, 5); lastMetric = now;
+      if (lastSpeed < 0.5) sm.arret = (sm.arret || 0) + dtm;
+      else { sm.roule = (sm.roule || 0) + dtm; if (c.accuracy < 30) sm.vmax = Math.max(sm.vmax || 0, lastSpeed); } }
+    else lastMetric = 0;
+    arretDepuis = lastSpeed < 0.5 ? arretDepuis || now : 0;
+    if (etat.sel.saleuse && arretDepuis && now - arretDepuis > 10000 && now - alerteA > 60000) { // le sel s'accumule au même endroit
+      alerteA = now; toast("Saleuse en marche à l'arrêt : coupe-la ?", 6000); parler("Saleuse en marche à l'arrêt."); if (navigator.vibrate) navigator.vibrate([300, 100, 300]); }
     if (c.accuracy < 40) {
       if (lastFix) { const d = G.haversine(lastFix, position);
         if (d > Math.max(3, c.accuracy * 0.4) && d < 500) { const s = sessionCourante(false);
@@ -316,12 +327,20 @@
     lastCalc = now; traiter(now);
   }
 
+  function centreAvance() {
+    if (lastSpeed < 2) return position;
+    const z = map.getZoom(), sz = map.getSize(), k = Math.min(sz.x, sz.y) * 0.22, a = orientation * Math.PI / 180;
+    return map.unproject(map.project(position, z).add([Math.sin(a) * k, -Math.cos(a) * k]), z);
+  }
   function traiter(now) {
     const id = partId(), dv = deriveDe(id), seg0 = suiviSeg[id] || 0;
     let s = G.nearestForward(dv.line, position, seg0 - 3, seg0 + 300, 15);
     if (s.dist > 120) s = G.nearestForward(dv.line, position, 0, dv.line.length - 2, 15);
     hors = s.dist > 80; alongPos = hors ? null : G.alongOf(dv.cum, s); if (!hors) suiviSeg[id] = s.seg;
     banniere(hors ? `Hors itinéraire (${Math.round(s.dist)} m)` : null, true);
+    if (!hors) horsDepuis = 0;
+    else { horsDepuis = horsDepuis || now;
+      if (etat.sel.saleuse && now - horsDepuis > 8000 && now - alerteH > 30000) { alerteH = now; toast("Hors itinéraire, saleuse en marche : coupe-la ?", 6000); parler("Hors itinéraire. Saleuse en marche."); if (navigator.vibrate) navigator.vibrate([300, 100, 300]); } }
 
     const i = idxCur(), p = pts[id][i], d = G.haversine(position, p.ll);
     const passe = !hors && alongPos > dv.along[i] + 40 && alongPos < dv.along[i] + 600 && i < pts[id].length - 1;
@@ -329,7 +348,7 @@
     else if (d < etat.reg.rayon + Math.max(0, Math.min(lastAcc, 40) - 10) * 0.3 || passe) { avancer(1); lastCalc = 0; }
     else alerteApproche(d, p, id, i);
     majGuide(); majStats();
-    if (suivre && (now - lastPan > 2500 || !map.getBounds().pad(-0.3).contains(position))) { lastPan = now; map.panTo(position, { animate: true, duration: 0.6 }); }
+    if (suivre && (now - lastPan > 1500 || !map.getBounds().pad(-0.05).contains(position))) { lastPan = now; map.panTo(centreAvance(), { animate: true, duration: 0.6 }); }
   }
 
   function alerteApproche(d, p, id, i) {
@@ -762,7 +781,8 @@
     const sel = etat.sel, stock = parseFloat(sel.stock), chip = $("sSel");
     if (!isFinite(stock)) chip.innerHTML = sel.saleuse ? "saleuse <b>ON</b>" : "";
     else { const reste = stock - selUtilise(), court = reste < G.kgSel(sel.dose, sel.largeur, resteM / 1000);
-      chip.innerHTML = `sel <b class="${court ? "chip-rouge" : ""}">${Math.max(0, Math.round(reste))} kg</b>${sel.saleuse ? " · ON" : ""}`; }
+      chip.innerHTML = `sel <b class="${court ? "chip-rouge" : ""}">${Math.max(0, Math.round(reste))} kg</b>${sel.saleuse ? " · ON" : ""}`;
+      if (court && watch !== null && !selAlerte) { selAlerte = true; banniere("Sel insuffisant pour finir le circuit", false, 8000); parler("Attention. Sel insuffisant pour finir le circuit."); if (navigator.vibrate) navigator.vibrate([400, 150, 400]); } }
     if (panneau === "sel") majSel();
   }
   function majSel() {

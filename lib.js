@@ -174,6 +174,7 @@
     const T = [`Tournée de salage – ${s.tournee}`,
       `${fmtDate(s.debut)} · ${fmtHeure(s.debut)}${s.fin ? "–" + fmtHeure(s.fin) + " (" + fmtDuree((s.fin - s.debut) / 1000) + ")" : " (en cours)"}`,
       `${s.km.toFixed(1).replace(".", ",")} km · ${s.passages.length} points passés`, `Sel : ${sel}`];
+    if (s.roule > 60) T.push(`Vitesse moyenne ${Math.round(s.km / (s.roule / 3600))} km/h · max ${Math.round((s.vmax || 0) * 3.6)} km/h · arrêts ${fmtDuree(s.arret || 0)}`);
     if (s.meteo) T.push("Météo : " + s.meteo);
     if (incs && incs.length) { T.push(`Incidents (${incs.length}) :`); incs.forEach((i) => T.push(`- ${fmtHeure(i.t)} ${i.type}${i.note ? " : " + i.note : ""}`)); }
     if (s.notes) T.push("Notes : " + s.notes);

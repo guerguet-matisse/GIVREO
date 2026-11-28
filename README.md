@@ -73,6 +73,18 @@ Appuie sur **Démarrer** et autorise la localisation.
 
 ---
 
+## 🛰️ Précision du GPS et alertes
+
+- **Position lissée** (filtre de Kalman) : les fixes imprécis (± 60 m et plus) sont écartés. Le voyant 🟢🟠🔴 de la barre d'état donne la précision et la vitesse.
+- **Marqueur fluide** avec flèche de cap ; la carte garde de la **place devant le camion**.
+- **Vitesse et cap calculés** à partir des positions si le téléphone ne les donne pas.
+- **Signal perdu** : alerte après 15 s, relance automatique du GPS après 30 s, reprise au retour sur l'appli.
+- **Alertes saleuse** : vitesse trop élevée (réglable), hors itinéraire plus de 8 s, saleuse en marche à l'arrêt, fin de circuit, sel insuffisant pour finir.
+- **Bilan** : vitesse moyenne et maximale, temps d'arrêt.
+- **Simuler un parcours** (onglet Tournée) : un faux camion roule sur le circuit pour tout tester sans sortir.
+
+---
+
 ## ✅ Check-list de départ
 
 Avant chaque tournée, **Démarrer** ouvre une check-list (lame, saleuse, sel noté, gyrophare, carburant, téléphone chargé). Coche chaque point, ajoute ou retire des éléments, puis **Démarrer la tournée**. Tu peux la désactiver dans **Réglages**.
