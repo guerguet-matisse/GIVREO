@@ -69,6 +69,7 @@
           <button id="bImport">Importer GPX / JSON</button>
           <button id="bGpx">Exporter GPX</button>
           <button id="bJson">Exporter JSON</button>
+          <button id="bSimu">Simuler un parcours (test)</button>
         </div>
         <input type="file" id="fichier" accept=".gpx,.json,application/gpx+xml,application/json" hidden>
       </div>
@@ -134,6 +135,7 @@
         <label class="ligne"><span>Check-list avant chaque départ</span><input type="checkbox" id="rCheck"></label>
         <label class="champ"><span>Distance de validation d'un point : <b id="rRayonV"></b></span><input type="range" id="rRayon" min="20" max="80" step="5"></label>
         <label class="champ">Vitesse moyenne pour l'heure de fin (km/h)<input type="number" id="rVitesse" min="5" max="60" inputmode="numeric"></label>
+        <label class="champ">Alerte si la saleuse roule plus vite que (km/h)<input type="number" id="rVmax" min="10" max="80" inputmode="numeric"></label>
         <h3>Carte hors-ligne</h3>
         <div id="zoneCarte" class="carte"></div>
         <div class="outils"><button id="zDl" type="button">Télécharger la zone</button><button id="zSup" type="button">Supprimer</button></div>

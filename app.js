@@ -14,7 +14,7 @@
     imports: [], journal: [], session: null, meteo: null, incidents: [], bloques: {}, cl: {}, zone: null,
     checklist: ["Lame fixée et vérifiée", "Saleuse chargée et réglée", "Quantité de sel notée", "Gyrophare et feux de travail", "Carburant suffisant", "Téléphone chargé"],
     sel: { dose: 20, largeur: 6, stock: "", saleuse: false, manuel: false },
-    reg: { theme: "auto", echelle: 1, voix: false, rayon: 35, vitesse: 25, checklist: true } });
+    reg: { theme: "auto", echelle: 1, voix: false, rayon: 35, vitesse: 25, vmax: 35, checklist: true } });
   let etat = defaut();
   try {
     const s = JSON.parse(localStorage.getItem(CLE) || "null");
@@ -205,7 +205,7 @@
   // =====================================================================================
   let watch = null, wake = null, lastFix = null, lastCalc = 0, lastPan = 0, lastFixT = 0, lastSauve = 0, resteM = 0;
   const annonces = new Set(), enreg = { on: false, pts: [], part: null };
-  let lastSpeed = 0, affiche = null, lisseur = null;
+  let lastSpeed = 0, affiche = null, lisseur = null, veille = null, lastAcc = 30, relance = 0, simu = null, alerteV = 0;
   // Filtre de Kalman : lisse la position en pondérant chaque fix par sa précision (réduit le « tremblement » du GPS)
   const KF = { lat: 0, lon: 0, v: -1, t: 0 };
   function filtrer(c, now) {
@@ -230,31 +230,69 @@
   }
   async function verrouEcran() { try { wake = await navigator.wakeLock?.request("screen"); } catch (e) { /* non supporté */ } }
 
-  function demarrerGps() {
-    if (!("geolocation" in navigator)) { toast("GPS indisponible sur cet appareil."); return; }
-    termine = false; verrouEcran(); sessionCourante(true);
+  function lancerWatch() {
+    if (watch !== null) navigator.geolocation.clearWatch(watch);
     watch = navigator.geolocation.watchPosition(onFix, (err) => {
       txt($("sEtat"), err.code === 1 ? "Localisation refusée" : "GPS indisponible");
       toast(err.code === 1 ? "Autorise la localisation pour ce site dans les réglages du navigateur." : "Signal GPS perdu, nouvelle tentative…");
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+  }
+  // Chien de garde : alerte si le signal est perdu, puis relance le GPS s'il reste muet
+  function surveillerGps() {
+    if (veille) return;
+    veille = setInterval(() => {
+      if (watch === null) return;
+      const silence = Date.now() - lastFixT;
+      if (silence > 15000 && silence < 16200) { banniere("Signal GPS perdu…", false, 6000); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
+      if (silence > 30000 && Date.now() - relance > 30000) { relance = Date.now(); lancerWatch(); toast("Relance du GPS…"); }
+    }, 1000);
+  }
+  // Simulation : un « faux camion » roule à 30 km/h sur le circuit avec un GPS légèrement bruité (pour tester sans sortir)
+  function simuler() {
+    if (simu) { clearInterval(simu); simu = null; toast("Simulation arrêtée."); return; }
+    const id = partId(), dv = deriveDe(id), L = dv.line; if (L.length < 2) { toast("Circuit vide."); return; }
+    let d = Math.max(0, dv.along[idxCur()] - 150); const v = 30 / 3.6;
+    fermerPanneau(); if (watch === null) demarrerGps();
+    simu = setInterval(() => {
+      d += v; if (d >= dv.total) { clearInterval(simu); simu = null; toast("Simulation terminée."); return; }
+      let i = 0; while (i < L.length - 2 && dv.cum[i + 1] < d) i++;
+      const t = (d - dv.cum[i]) / Math.max(1, dv.cum[i + 1] - dv.cum[i]), a = L[i], b = L[i + 1], bruit = () => (Math.random() - 0.5) * 6 / 111320;
+      onFix({ simule: true, coords: { latitude: a[0] + (b[0] - a[0]) * t + bruit(), longitude: a[1] + (b[1] - a[1]) * t + bruit(),
+        accuracy: 5 + Math.random() * 8, speed: v, heading: G.bearing(a, b) } });
+    }, 1000);
+    toast("Simulation à 30 km/h : touche Simuler pour l'arrêter.", 5000);
+  }
+  // Retour sur l'appli après une mise en veille : l'écran se rallume et le GPS repart
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible" || watch === null) return;
+    verrouEcran(); if (Date.now() - lastFixT > 5000) lancerWatch();
+  });
+
+  function demarrerGps() {
+    if (!("geolocation" in navigator)) { toast("GPS indisponible sur cet appareil."); return; }
+    termine = false; verrouEcran(); sessionCourante(true);
+    lancerWatch(); lastFixT = Date.now(); surveillerGps();
     txt($("sEtat"), "recherche du GPS…"); majBoutons();
     KF.v = -1; affiche = null; if (!lisseur) lisseur = setInterval(lisser, 100);
   }
   function arreterGps() {
     if (watch !== null) navigator.geolocation.clearWatch(watch);
-    watch = null; lastFix = null; lastSpeed = 0; KF.v = -1; if (lisseur) { clearInterval(lisseur); lisseur = null; } if (wake) { wake.release().catch(() => {}); wake = null; }
+    watch = null; lastFix = null; lastSpeed = 0; KF.v = -1; if (lisseur) { clearInterval(lisseur); lisseur = null; } if (veille) { clearInterval(veille); veille = null; } if (simu) { clearInterval(simu); simu = null; } if (wake) { wake.release().catch(() => {}); wake = null; }
     if (enreg.on) { enreg.on = false; terminerEnreg(); }
     txt($("sEtat"), "GPS arrêté"); banniere(null); majBoutons();
   }
 
   function onFix(g) {
+    if (simu && !g.simule) return; // pendant une simulation, on ignore le vrai GPS
     const c = g.coords, now = Date.now(), acc = Math.round(c.accuracy);
     const qual = acc <= 15 ? "🟢" : acc <= 40 ? "🟠" : "🔴", kmh = c.speed != null && c.speed >= 0 ? Math.round(c.speed * 3.6) : null;
     txt($("sEtat"), `${qual} GPS ±${acc} m${kmh !== null ? " · " + kmh + " km/h" : ""}`);
     // fix trop imprécis (tunnel, immeubles) : on le met de côté, sauf si on est sans signal correct depuis plus de 10 s
     if (c.accuracy > 60 && position && now - lastFixT < 10000) return;
-    position = filtrer(c, now);
+    position = filtrer(c, now); lastAcc = c.accuracy;
     lastSpeed = c.speed != null && c.speed >= 0 ? c.speed : 0;
+    if (etat.sel.saleuse && lastSpeed * 3.6 > etat.reg.vmax && now - alerteV > 20000) { // la dose au m² dépend de la vitesse
+      alerteV = now; banniere(`Trop vite : ${Math.round(lastSpeed * 3.6)} km/h, saleuse en marche`, false, 5000); parler("Ralentis"); if (navigator.vibrate) navigator.vibrate([300, 100, 300]); }
     if (c.heading != null && !isNaN(c.heading) && (c.speed || 0) > 1) orientation = c.heading;
     lastFixT = now;
     if (c.accuracy < 40) {
@@ -288,7 +326,7 @@
     const i = idxCur(), p = pts[id][i], d = G.haversine(position, p.ll);
     const passe = !hors && alongPos > dv.along[i] + 40 && alongPos < dv.along[i] + 600 && i < pts[id].length - 1;
     if (termine) { /* circuit fini : plus de validation automatique */ }
-    else if (d < etat.reg.rayon || passe) { avancer(1); lastCalc = 0; }
+    else if (d < etat.reg.rayon + Math.max(0, Math.min(lastAcc, 40) - 10) * 0.3 || passe) { avancer(1); lastCalc = 0; }
     else alerteApproche(d, p, id, i);
     majGuide(); majStats();
     if (suivre && (now - lastPan > 2500 || !map.getBounds().pad(-0.3).contains(position))) { lastPan = now; map.panTo(position, { animate: true, duration: 0.6 }); }
@@ -842,6 +880,7 @@
   $("jSms").onclick = () => { const t = texteBilan(); if (t) location.href = "sms:?&body=" + encodeURIComponent(t); };
   $("jWa").onclick = () => { const t = texteBilan(); if (t) window.open("https://wa.me/?text=" + encodeURIComponent(t), "_blank"); };
   $("jRejeu").onclick = rejouer;
+  $("bSimu").onclick = simuler;
   $("rjPlay").onclick = () => { if (rj.virt >= rj.t1) { rj.virt = rj.t0; rj.i = 0; rj.pause = false; } else rj.pause = !rj.pause; $("rjPlay").textContent = rj.pause ? "▶" : "⏸"; };
   $("rjVit").onclick = () => { const v = [10, 30, 100, 300]; rj.vit = v[(v.indexOf(rj.vit) + 1) % v.length]; $("rjVit").textContent = "×" + rj.vit; };
   $("rjFerme").onclick = fermerRejeu;
@@ -887,6 +926,8 @@
   $("rRayon").value = etat.reg.rayon; txt($("rRayonV"), etat.reg.rayon + " m");
   $("rRayon").oninput = (e) => { etat.reg.rayon = +e.target.value; txt($("rRayonV"), etat.reg.rayon + " m"); sauver(); };
   $("rVitesse").value = etat.reg.vitesse;
+  $("rVmax").value = etat.reg.vmax;
+  $("rVmax").onchange = (e) => { etat.reg.vmax = Math.min(80, Math.max(10, +e.target.value || 35)); e.target.value = etat.reg.vmax; sauver(); };
   $("rVitesse").onchange = (e) => { etat.reg.vitesse = Math.min(60, Math.max(5, +e.target.value || 25)); e.target.value = etat.reg.vitesse; sauver(); majStats(); };
   $("rReset").onclick = () => { if (confirm("Tout effacer (calage, corrections, traces, journal) ?")) { localStorage.removeItem(CLE); location.reload(); } };
   addEventListener("resize", ajusterDock);
